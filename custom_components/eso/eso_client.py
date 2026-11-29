@@ -11,6 +11,7 @@ from .form_parser import FormParser
 LOCAL_TZ = ZoneInfo("Europe/Vilnius")
 
 LOGIN_URL = "https://mano.eso.lt/?destination=/consumption"
+CONSUMPTION_URL = "https://mano.eso.lt/consumption"
 GENERATION_URL = "https://mano.eso.lt/consumption?ajax_form=1&_wrapper_format=drupal_ajax"
 MONTHS = [
     "Sausio", "Vasario", "Kovo", "Balandžio", "Gegužės", "Birželio", "Liepos", "Rugpjūčio", "Rugsėjo", "Spalio", "Lapkričio", "Gruodžio"
@@ -19,6 +20,11 @@ _LOGGER = logging.getLogger(__name__)
 
 TFA_FORM_ID = "gpc_tfa_login_auth_form"
 CONSUMPTION_FORM_ID = "eso_consumption_history_form"
+LOGIN_FORM_ID = "user_login_form"
+# ESO sometimes parks a freshly logged-in session on a "confirm your contract
+# notification contacts" page (/contact-management/<id>/private) and won't serve
+# the consumption page until a human confirms them in a browser.
+CONTACT_CONFIRMATION_PATH = "/contact-management/"
 TFA_CODE_TTL = timedelta(minutes=15)
 
 
@@ -42,6 +48,19 @@ class ESOFetchError(Exception):
     instead of silently treating the failure as an empty result."""
 
 
+class ESOLoginError(ESOFetchError):
+    """Raised when a login completes on ESO's side but the session did not end
+    up on the consumption page (wrong password, or an unknown ESO page).
+    Subclasses ESOFetchError so existing ``except ESOFetchError`` handlers
+    still catch it."""
+
+
+class ESOContactConfirmationNeeded(ESOLoginError):
+    """Raised when ESO holds the logged-in session on its contact-confirmation
+    page. Only a human can clear it: log in at mano.eso.lt and confirm the
+    contract notification contacts."""
+
+
 class ESOClient:
     def __init__(self, username: str, password: str, code_provider=None, session: requests.Session | None = None):
         self.username: str = username
@@ -52,11 +71,17 @@ class ESOClient:
         self.form_parser: FormParser = FormParser()
         self.dataset: dict = {}
         self._pending: dict | None = None
+        self._last_url: str | None = None
 
     def login(self) -> None:
         self.dataset = {}
         if not self._start_credentials():
-            return  # no TFA challenge; already at consumption page
+            # No TFA challenge: either already on the consumption page, the
+            # login form again (bad credentials), or some other ESO page.
+            if self.form_parser.get("form_id") == LOGIN_FORM_ID:
+                raise ESOLoginError("ESO rejected the username or password")
+            self._ensure_consumption_page()
+            return
         self.finish_login()
 
     def finish_login(self) -> None:
@@ -70,6 +95,9 @@ class ESOClient:
             raise TfaSessionExpired("No pending ESO login; start the login again")
         code = self.code_provider.wait_for_code(self._pending["requested_at"])
         self._submit_tfa(code)
+        if self.form_parser.get("form_id") == TFA_FORM_ID:
+            raise TfaCodeNeeded("ESO rejected the emailed code")
+        self._ensure_consumption_page()
 
     def start_login(self) -> bool:
         """Do the credential POST only. Returns True if a TFA code is now required."""
@@ -101,7 +129,39 @@ class ESOClient:
                 "form_build_id": self.form_parser.get("form_build_id") or prev["form_build_id"],
                 "requested_at": prev["requested_at"],
             }
-        raise TfaCodeNeeded("ESO rejected the code; check your email and try again")
+            raise TfaCodeNeeded("ESO rejected the code; check your email and try again")
+        # The code was accepted but ESO landed somewhere other than the
+        # consumption page (e.g. its contact-confirmation page).
+        self._ensure_consumption_page()
+
+    def _ensure_consumption_page(self) -> None:
+        """Make sure the session sits on the consumption page, which fetch()
+        needs. If the login landed elsewhere, open the consumption page
+        directly once; if ESO still won't serve it, raise a specific error
+        rather than letting fetch() fail later with a vague one."""
+        if self.is_authenticated():
+            return
+        landed = self._last_url or ""
+        _LOGGER.debug(f"Login landed on {landed}, opening the consumption page")
+        response = self.session.get(CONSUMPTION_URL, allow_redirects=True)
+        response.raise_for_status()
+        self._parse_page(response)
+        if self.is_authenticated():
+            return
+        if CONTACT_CONFIRMATION_PATH in landed or CONTACT_CONFIRMATION_PATH in (self._last_url or ""):
+            raise ESOContactConfirmationNeeded(
+                "ESO asks to confirm the account's contact details before showing "
+                "consumption data: log in at https://mano.eso.lt once and confirm them"
+            )
+        if self.form_parser.get("form_id") == LOGIN_FORM_ID:
+            raise ESOLoginError("ESO did not keep the session logged in")
+        raise ESOLoginError(f"ESO login ended on an unexpected page: {self._last_url}")
+
+    def _parse_page(self, response) -> None:
+        self._last_url = response.url
+        self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
+        self.form_parser = FormParser()
+        self.form_parser.feed(response.text)
 
     def _start_credentials(self) -> bool:
         """POST credentials. Returns True if a TFA challenge is present (pending stored)."""
@@ -118,10 +178,8 @@ class ESOClient:
             allow_redirects=True,
         )
         response.raise_for_status()
-        _LOGGER.debug("Got login response")
-        self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
-        self.form_parser = FormParser()
-        self.form_parser.feed(response.text)
+        _LOGGER.debug(f"Got login response from {response.url}")
+        self._parse_page(response)
         if self.form_parser.get("form_id") != TFA_FORM_ID:
             return False
         action = self.form_parser.get("action") or ""
@@ -143,10 +201,8 @@ class ESOClient:
         }
         response = self.session.post(self._pending["action_url"], data=data, allow_redirects=True)
         response.raise_for_status()
-        _LOGGER.debug("Got TFA submit response")
-        self.cookies = requests.utils.dict_from_cookiejar(self.session.cookies)
-        self.form_parser = FormParser()
-        self.form_parser.feed(response.text)
+        _LOGGER.debug(f"Got TFA submit response from {response.url}")
+        self._parse_page(response)
         self._pending = None
 
     def fetch(self, obj: str, date: datetime) -> list:

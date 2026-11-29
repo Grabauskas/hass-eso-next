@@ -42,7 +42,13 @@ from .const import (
     DEFAULT_SUBJECT,
     DOMAIN,
 )
-from .eso_client import ESOClient, ESOFetchError, TfaCodeNeeded, TfaSessionExpired
+from .eso_client import (
+    ESOClient,
+    ESOContactConfirmationNeeded,
+    ESOFetchError,
+    TfaCodeNeeded,
+    TfaSessionExpired,
+)
 from .imap_client import ImapAuthError, ImapCodeProvider, ImapConnectError, TfaTimeout
 
 _LOGGER = logging.getLogger(__name__)
@@ -184,6 +190,8 @@ class EsoConfigFlow(ConfigFlow, domain=DOMAIN):
             return "imap_auth"
         except TfaCodeNeeded:
             return "invalid_code"
+        except ESOContactConfirmationNeeded:
+            return "contact_confirmation"
         except Exception:  # noqa: BLE001
             _LOGGER.exception("Unexpected error waiting for the ESO code")
             return "unknown"
@@ -218,6 +226,10 @@ class EsoConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = await self._remint_code()
             except TfaCodeNeeded:
                 errors["base"] = "invalid_code"
+            except ESOContactConfirmationNeeded:
+                # The code was used up; a retry needs a fresh login after the
+                # user has confirmed the contacts in a browser.
+                return self.async_abort(reason="contact_confirmation")
             except ESOFetchError:
                 errors["base"] = "cannot_connect"
             except Exception:  # noqa: BLE001
@@ -293,6 +305,8 @@ class EsoConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = await self._remint_code()
             except TfaCodeNeeded:
                 errors["base"] = "invalid_code"
+            except ESOContactConfirmationNeeded:
+                return self.async_abort(reason="contact_confirmation")
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("ESO reauth submit_code failed")
                 return self.async_abort(reason="reauth_failed")

@@ -85,6 +85,7 @@
       "invalid_auth": "Prisijungti nepavyko. Patikrinkite naudotoją ir slaptažodį.",
       "cannot_connect": "Nepavyko pasiekti ESO. Bandykite vėliau.",
       "invalid_code": "Kodas nepriimtas. Patikrinkite el. paštą ir bandykite dar kartą.",
+      "contact_confirmation": "ESO prašo patvirtinti paskyros kontaktinę informaciją, kol nerodo suvartojimo duomenų. Prisijunkite prie https://mano.eso.lt, patvirtinkite sutarties informavimo kontaktus ir bandykite dar kartą.",
       "code_expired": "Kodo galiojimo laikas baigėsi. Atsiuntėme naują kodą – įveskite jį žemiau.",
       "imap_unreachable": "Nepavyko pasiekti IMAP pašto serverio. Patikrinkite serverį/prievadą ir ar Home Assistant turi prie jo tinklo prieigą.",
       "imap_auth": "IMAP pašto serveris atmetė naudotoją/slaptažodį.",
@@ -96,6 +97,7 @@
     "abort": {
       "already_configured": "Ši ESO paskyra jau sukonfigūruota.",
       "reauth_failed": "Pakartotinis prisijungimas nepavyko. Patikrinkite žurnalus.",
+      "contact_confirmation": "ESO prašo patvirtinti paskyros kontaktinę informaciją, kol nerodo suvartojimo duomenų. Prisijunkite prie https://mano.eso.lt, patvirtinkite sutarties informavimo kontaktus ir bandykite dar kartą.",
       "reauth_successful": "Pakartotinis prisijungimas pavyko ir duomenys atnaujinti.",
       "reconfigure_successful": "ESO nustatymai atnaujinti."
     }
