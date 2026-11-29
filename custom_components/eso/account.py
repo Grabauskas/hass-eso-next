@@ -36,6 +36,7 @@ from .const import (
     ENERGY_TYPE_MAP,
     SIGNAL_UPDATE,
 )
+from .eso_client import ESOContactConfirmationNeeded
 from .statistics_builder import build_cost_rows, build_energy_rows, local_datetime
 
 _LOGGER = logging.getLogger(__name__)
@@ -137,6 +138,19 @@ class EsoAccount:
         try:
             _LOGGER.info("Logging in to ESO (auto)...")
             await self.hass.async_add_executor_job(self.client.login)
+        except ESOContactConfirmationNeeded as e:
+            # Retrying can't clear this; only the user can, in a browser. Say so
+            # right away instead of after notify_after_failures attempts.
+            _LOGGER.error(f"ESO auto login error: {e}")
+            self._record_outcome("failed", str(e))
+            self.notify(
+                "ESO wants the account's contact details confirmed before it shows "
+                "consumption data. Log in at https://mano.eso.lt, confirm the contract "
+                "notification contacts, then press Fetch now.",
+                "ESO login needs attention",
+            )
+            await self.handle_failure(retry)
+            return
         except Exception as e:
             _LOGGER.error(f"ESO auto login error: {e}")
             self._record_outcome("failed", str(e))

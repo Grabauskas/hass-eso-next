@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-29
+
+### Fixed
+- **Sync stops when ESO asks to confirm contact details.** After the one-time
+  code, ESO began redirecting logins to its "Jūsų turimos sutarties
+  informavimo kontaktai" page (`/contact-management/<id>/private`) instead of
+  `/consumption`. `login()` didn't check where it landed, so every import
+  failed later with "Form ID not found … Not on the ESO consumption page".
+  The client now opens `/consumption` directly whenever a login lands
+  elsewhere, which gets past that page.
+- A login that still can't reach the consumption page now raises a specific
+  error at login time: `ESOContactConfirmationNeeded` (with a persistent
+  notification telling you to confirm the contacts at mano.eso.lt) or
+  `ESOLoginError` (wrong password or an unknown page). The config, TFA and
+  reauth flows show a matching `contact_confirmation` message.
+- Auto mode: a code rejected by ESO now raises `TfaCodeNeeded` from `login()`
+  instead of passing silently.
+- In manual mode, an accepted code that lands on the contacts page is no longer
+  reported as "ESO rejected the code".
+
 ## [0.2.1] - 2026-06-19
 
 ### Fixed

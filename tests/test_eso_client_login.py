@@ -11,6 +11,13 @@ CONSUMPTION_HTML = """
 </form>
 """
 
+# ESO's contact-confirmation interstitial (seen 2026-11-29): no Drupal form_id.
+CONTACT_URL = "https://mano.eso.lt/contact-management/9489222/private"
+CONTACT_HTML = """
+<h1>Jūsų turimos sutarties informavimo kontaktai</h1>
+<a href="/contact-management/9489222/private/edit">Redaguoti</a>
+"""
+
 # What ESO re-renders when credentials are wrong: the login form, no TFA.
 LOGIN_PAGE_HTML = """
 <form id="user-login-form" action="/" method="post">
@@ -38,6 +45,10 @@ class FakeSession:
 
     def post(self, url, data=None, headers=None, cookies=None, allow_redirects=True):
         self.calls.append({"url": url, "data": data})
+        return self._responses.pop(0)
+
+    def get(self, url, headers=None, cookies=None, allow_redirects=True):
+        self.calls.append({"url": url, "method": "GET"})
         return self._responses.pop(0)
 
 
@@ -247,3 +258,111 @@ def test_submit_code_rejected_when_still_on_tfa_page(eso_module, fixtures_path):
     assert client.is_authenticated() is False
     # The challenge is rebuilt so the user can retry within the TTL window.
     assert client._pending is not None
+
+
+TFA_URL = "https://mano.eso.lt/user/login/tfa/1286168/-Gern?destination=/consumption"
+
+
+def test_login_raises_contact_confirmation_when_eso_parks_session(eso_module, fixtures_path):
+    """Code accepted, but ESO redirects to its contact-confirmation page and keeps
+    serving it for /consumption too. Must raise the specific error, not pass
+    silently and fail later in fetch()."""
+    mod = eso_module("eso_client")
+    session = FakeSession([
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+        FakeResponse(CONTACT_HTML, CONTACT_URL),   # TFA submit lands on contacts
+        FakeResponse(CONTACT_HTML, CONTACT_URL),   # GET /consumption -> contacts again
+    ])
+    client = mod.ESOClient("user", "pass", code_provider=FakeProvider("372449"), session=session)
+
+    with pytest.raises(mod.ESOContactConfirmationNeeded):
+        client.login()
+    assert session.calls[2] == {"url": mod.CONSUMPTION_URL, "method": "GET"}
+    assert client.is_authenticated() is False
+
+
+def test_contact_confirmation_is_a_fetch_error_not_a_code_error(eso_module):
+    mod = eso_module("eso_client")
+    assert issubclass(mod.ESOContactConfirmationNeeded, mod.ESOFetchError)
+    assert not issubclass(mod.ESOContactConfirmationNeeded, mod.TfaCodeNeeded)
+
+
+def test_login_recovers_by_opening_consumption_page(eso_module, fixtures_path):
+    """Code accepted and ESO lands on some other page, but /consumption is served
+    when opened directly: login succeeds."""
+    mod = eso_module("eso_client")
+    session = FakeSession([
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+        FakeResponse("<h1>Pradžia</h1>", "https://mano.eso.lt/"),
+        FakeResponse(CONSUMPTION_HTML, "https://mano.eso.lt/consumption"),
+    ])
+    client = mod.ESOClient("user", "pass", code_provider=FakeProvider("372449"), session=session)
+
+    client.login()
+
+    assert client.is_authenticated() is True
+
+
+def test_login_unknown_landing_page_raises_login_error(eso_module, fixtures_path):
+    mod = eso_module("eso_client")
+    session = FakeSession([
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+        FakeResponse("<h1>Kažkas</h1>", "https://mano.eso.lt/something"),
+        FakeResponse("<h1>Kažkas</h1>", "https://mano.eso.lt/something"),
+    ])
+    client = mod.ESOClient("user", "pass", code_provider=FakeProvider("372449"), session=session)
+
+    with pytest.raises(mod.ESOLoginError) as exc:
+        client.login()
+    assert not isinstance(exc.value, mod.ESOContactConfirmationNeeded)
+    assert "/something" in str(exc.value)
+
+
+def test_login_bad_credentials_raises_login_error(eso_module):
+    mod = eso_module("eso_client")
+    session = FakeSession([FakeResponse(LOGIN_PAGE_HTML, "https://mano.eso.lt/")])
+    client = mod.ESOClient("user", "wrong", code_provider=FakeProvider("1"), session=session)
+
+    with pytest.raises(mod.ESOLoginError):
+        client.login()
+    assert len(session.calls) == 1  # no pointless GET of /consumption
+
+
+def test_login_no_tfa_already_on_consumption_page(eso_module):
+    mod = eso_module("eso_client")
+    session = FakeSession([FakeResponse(CONSUMPTION_HTML, "https://mano.eso.lt/consumption")])
+    client = mod.ESOClient("user", "pass", code_provider=None, session=session)
+
+    client.login()
+
+    assert client.is_authenticated() is True
+    assert len(session.calls) == 1
+
+
+def test_finish_login_rejected_code_raises(eso_module, fixtures_path):
+    mod = eso_module("eso_client")
+    session = FakeSession([
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+    ])
+    client = mod.ESOClient("user", "pass", code_provider=FakeProvider("000000"), session=session)
+
+    with pytest.raises(mod.TfaCodeNeeded):
+        client.login()
+
+
+def test_submit_code_contact_confirmation_raises_specific_error(eso_module, fixtures_path):
+    """Manual mode: an accepted code that lands on the contacts page must not be
+    reported as a rejected code."""
+    mod = eso_module("eso_client")
+    session = FakeSession([
+        FakeResponse(_tfa_html(fixtures_path), TFA_URL),
+        FakeResponse(CONTACT_HTML, CONTACT_URL),
+        FakeResponse(CONTACT_HTML, CONTACT_URL),
+    ])
+    client = mod.ESOClient("user", "pass", code_provider=None, session=session)
+    client.start_login()
+
+    with pytest.raises(mod.ESOContactConfirmationNeeded):
+        client.submit_code("654321")
+    assert client._pending is None

@@ -20,8 +20,17 @@ flow. This document describes the moving parts so you can reason about failures.
    - *Manual mode:* the integration fires `eso_tfa_required` and raises a
      notification; you submit the code via `eso.submit_tfa_code`.
 4. **Submit the code.** `ESOClient._submit_tfa()` posts the code to the TFA
-   action URL. On success the session lands on the consumption page.
-5. **Fetch data.** `ESOClient.fetch_dataset()` posts to the Drupal AJAX endpoint
+   action URL. On success the session normally lands on the consumption page.
+5. **Make sure we're on the consumption page.** ESO sometimes redirects a
+   fresh login elsewhere, for example to its "confirm your contract
+   notification contacts" page (`/contact-management/<id>/private`).
+   `ESOClient._ensure_consumption_page()` then opens
+   `https://mano.eso.lt/consumption` directly, which gets past that page
+   (verified 2026-11-29). If ESO still won't serve the consumption form, login
+   raises `ESOContactConfirmationNeeded` (log in at mano.eso.lt once and confirm
+   the contacts) or `ESOLoginError` (wrong password / unknown page) instead of
+   failing later in `fetch()` with "Not on the ESO consumption page".
+6. **Fetch data.** `ESOClient.fetch_dataset()` posts to the Drupal AJAX endpoint
    and parses the returned datasets into `{timestamp: kWh}` maps, which
    `__init__.py` turns into Home Assistant long-term statistics.
 
